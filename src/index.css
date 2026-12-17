@@ -1,0 +1,213 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif;
+    --font-sans: "Plus Jakarta Sans", "Noto Nastaliq Urdu", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+    --kh-bg-primary: #111111;
+    --kh-bg-secondary: #1b171a;
+    --kh-pink-soft: #f5b6d0;
+    --kh-pink-rose: #e7a5bc;
+    --kh-text-primary: #ffffff;
+    --kh-text-secondary: #c8c0c5;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: #111111;
+    color: #ffffff;
+    margin: 0;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Luxury Black + Pink card glow */
+.kh-card-glow {
+  border-color: rgba(245, 182, 208, 0.14);
+  transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kh-card-glow:hover {
+  border-color: rgba(245, 182, 208, 0.52);
+  box-shadow: 0 0 24px -8px rgba(245, 182, 208, 0.28);
+}
+
+/* Subtle scrollbar styling for luxury black theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #111111;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(245, 182, 208, 0.24);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 182, 208, 0.45);
+}
+
+/* Clean mathematical formula containers */
+.tutor-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.875rem 1rem;
+  margin: 0.75rem 0;
+  border-radius: 0.625rem;
+  background-color: #141114;
+  border: 1px solid rgba(245, 182, 208, 0.18);
+  color: #ffffff;
+}
+
+.tutor-prose .katex {
+  font-size: 1.04em;
+  color: #ffffff;
+}
+
+/* Clean academic markdown typography */
+.tutor-prose {
+  font-size: 0.96875rem;
+  line-height: 1.72;
+  color: #f4eff2;
+}
+
+.tutor-prose > *:first-child {
+  margin-top: 0;
+}
+
+.tutor-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.tutor-prose h1,
+.tutor-prose h2,
+.tutor-prose h3,
+.tutor-prose h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+  color: #f5b6d0;
+}
+
+.tutor-prose h2 {
+  font-size: 1.1875rem;
+}
+
+.tutor-prose h3 {
+  font-size: 1.0625rem;
+}
+
+.tutor-prose p {
+  margin-top: 0.625rem;
+  margin-bottom: 0.625rem;
+}
+
+.tutor-prose ul,
+.tutor-prose ol {
+  margin-top: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding-left: 1.375rem;
+}
+
+.tutor-prose ul {
+  list-style-type: disc;
+}
+
+.tutor-prose ol {
+  list-style-type: decimal;
+}
+
+.tutor-prose li {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.tutor-prose li::marker {
+  color: #e7a5bc;
+}
+
+.tutor-prose strong {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.tutor-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(245, 182, 208, 0.2);
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background-color: #141114;
+}
+
+.tutor-prose th,
+.tutor-prose td {
+  padding: 0.625rem 0.875rem;
+  text-align: left;
+  border-bottom: 1px solid rgba(245, 182, 208, 0.12);
+}
+
+.tutor-prose th {
+  background-color: #241d22;
+  font-weight: 600;
+  color: #f5b6d0;
+}
+
+.tutor-prose td {
+  color: #e9e4e7;
+}
+
+.tutor-prose blockquote {
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid rgba(245, 182, 208, 0.2);
+  border-radius: 0.5rem;
+  background-color: #141114;
+  color: #c8c0c5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

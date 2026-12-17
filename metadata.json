@@ -1,0 +1,6 @@
+{
+  "name": "KNOWLEDGE HUB — Your World of Learning",
+  "description": "KNOWLEDGE HUB — Your World of Learning. An intelligent 24/7 AI Personal Study Tutor across all subjects, Accounting, Math, Science, and Languages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
