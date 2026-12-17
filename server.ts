@@ -495,6 +495,75 @@ async function startServer() {
     }
   });
 
+  app.post("/api/quiz/generate", async (req, res) => {
+    const ai = getAiClient();
+    const { subject, topic, count = 5, level = "intermediate", language = "auto" } = req.body || {};
+    const safeSubject = String(subject || "General Knowledge").trim();
+    const safeTopic = String(topic || "Core Concepts").trim();
+    const qCount = Math.min(Math.max(Number(count) || 5, 3), 10);
+
+    if (!ai) {
+      res.status(503).json({
+        error: "Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets.",
+      });
+      return;
+    }
+
+    try {
+      const prompt = `Generate a ${qCount}-question multiple-choice quiz for the subject "${safeSubject}", topic: "${safeTopic}".
+Educational level: ${level}. Language: ${language}.
+Each question must have exactly 4 choices (options A, B, C, D as strings in the options array), a 0-indexed correctIndex (0 for A, 1 for B, 2 for C, 3 for D), and a clear, textbook-aligned explanation explaining why the correct choice is right.
+Ensure question formatting is clear, and math/science formulas use KaTeX ($...$).`;
+
+      const response = await ai.interactions.create({
+        model: FAST_MODEL,
+        input: prompt,
+        system_instruction: `You are an expert exam setter and educator for ${safeSubject}. Create high-quality, board-exam accurate MCQs with unambiguous correct answers and clear explanations. For formulas, use KaTeX notation like $x^2$.`,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              subject: { type: "string" },
+              topic: { type: "string" },
+              questions: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    question: { type: "string" },
+                    options: {
+                      type: "array",
+                      items: { type: "string" },
+                    },
+                    correctIndex: { type: "integer" },
+                    explanation: { type: "string" },
+                  },
+                  required: ["id", "question", "options", "correctIndex", "explanation"],
+                },
+              },
+            },
+            required: ["title", "subject", "topic", "questions"],
+          },
+        },
+        generation_config: {
+          thinking_level: "low",
+        },
+        store: false,
+      });
+
+      const rawJson = response.output_text?.trim() || "{}";
+      const parsed = JSON.parse(rawJson);
+      res.json(parsed);
+    } catch (err) {
+      const formatted = formatErrorMessage(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
