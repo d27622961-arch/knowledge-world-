@@ -63,7 +63,7 @@ let cachedAiClient: GoogleGenAI | null = null;
 let cachedApiKey: string | undefined;
 
 function getAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     return null;
   }
@@ -278,312 +278,313 @@ function formatErrorMessage(err: unknown): { status: number; message: string } {
   };
 }
 
-async function startServer() {
-  const app = express();
-  app.use(express.json({ limit: "15mb" }));
+const app = express();
+app.use(express.json({ limit: "15mb" }));
 
-  app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.post("/api/tutor/stream", async (req, res) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: "Gemini API key is not configured. Please add GEMINI_API_KEY in Vercel Project Settings -> Environment Variables.",
+    });
+    return;
+  }
+
+  const body = req.body as TutorStreamRequest;
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const hasImage = Boolean(body.image?.data && body.image?.mimeType);
+
+  if (!prompt && !hasImage) {
+    res.status(400).json({ error: "Please enter a question or attach an image." });
+    return;
+  }
+
+  const mode: StudyMode = body.mode ?? "ask";
+  const level: EducationLevel = body.level ?? "auto";
+  const language: LanguagePref = body.language ?? "auto";
+  const depth: DepthPref = body.depth ?? "auto";
+  const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
+  const detectedSubject = detectSubjectFast(prompt, body.subject, mode);
+  const systemInstruction = buildSystemInstruction(
+    mode,
+    language,
+    depth,
+    level,
+    detectedSubject
+  );
+  const thinkingLevel = classifyComplexity(prompt, mode, hasImage);
+
+  res.socket?.setNoDelay(true);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  let clientDisconnected = false;
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+    }
   });
 
-  app.post("/api/tutor/stream", async (req, res) => {
-    const ai = getAiClient();
-    if (!ai) {
-      res.status(500).json({
-        error: "Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets.",
+  const sendEvent = (payload: Record<string, unknown>) => {
+    if (clientDisconnected || res.writableEnded) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  const timeoutId = setTimeout(() => {
+    if (!res.writableEnded && !clientDisconnected) {
+      sendEvent({
+        type: "error",
+        message: "The response took too long and timed out. Please try again.",
+        status: 504,
       });
-      return;
+      res.end();
     }
+  }, REQUEST_TIMEOUT_MS);
 
-    const body = req.body as TutorStreamRequest;
-    const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-    const hasImage = Boolean(body.image?.data && body.image?.mimeType);
+  sendEvent({ type: "open", detectedSubject });
 
-    if (!prompt && !hasImage) {
-      res.status(400).json({ error: "Please enter a question or attach an image." });
-      return;
+  const buildCurrentContent = () => {
+    const blocks: Array<
+      | { type: "image"; mime_type: string; data: string }
+      | { type: "text"; text: string }
+    > = [];
+    if (body.image?.data && body.image?.mimeType) {
+      blocks.push({
+        type: "image",
+        mime_type: body.image.mimeType,
+        data: body.image.data,
+      });
     }
-
-    const mode: StudyMode = body.mode ?? "ask";
-    const level: EducationLevel = body.level ?? "auto";
-    const language: LanguagePref = body.language ?? "auto";
-    const depth: DepthPref = body.depth ?? "auto";
-    const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
-    const detectedSubject = detectSubjectFast(prompt, body.subject, mode);
-    const systemInstruction = buildSystemInstruction(
-      mode,
-      language,
-      depth,
-      level,
-      detectedSubject
-    );
-    const thinkingLevel = classifyComplexity(prompt, mode, hasImage);
-
-    res.socket?.setNoDelay(true);
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    let clientDisconnected = false;
-    res.on("close", () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-      }
+    blocks.push({
+      type: "text",
+      text: prompt || "Examine this image and solve or explain it clearly step by step.",
     });
+    return blocks;
+  };
 
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (clientDisconnected || res.writableEnded) return;
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    };
+  const buildTranscriptPrompt = () => {
+    if (history.length === 0) {
+      return hasImage ? buildCurrentContent() : prompt;
+    }
+    const transcript = history
+      .map((turn) => `${turn.role === "user" ? "Student" : "Tutor"}: ${turn.text}`)
+      .join("\n\n");
+    const combinedText = `Context:\n${transcript}\n\nQuestion:\n${
+      prompt || "Examine the attached image in the context of our conversation."
+    }`;
 
-    const timeoutId = setTimeout(() => {
-      if (!res.writableEnded && !clientDisconnected) {
-        sendEvent({
-          type: "error",
-          message: "The response took too long and timed out. Please try again.",
-          status: 504,
-        });
-        res.end();
-      }
-    }, REQUEST_TIMEOUT_MS);
-
-    sendEvent({ type: "open", detectedSubject });
-
-    const buildCurrentContent = () => {
-      const blocks: Array<
-        | { type: "image"; mime_type: string; data: string }
-        | { type: "text"; text: string }
-      > = [];
-      if (body.image?.data && body.image?.mimeType) {
-        blocks.push({
-          type: "image",
+    if (hasImage && body.image) {
+      return [
+        {
+          type: "image" as const,
           mime_type: body.image.mimeType,
           data: body.image.data,
-        });
+        },
+        {
+          type: "text" as const,
+          text: combinedText,
+        },
+      ];
+    }
+    return combinedText;
+  };
+
+  const runInteractionStream = async () => {
+    const inputPayload = buildTranscriptPrompt();
+
+    const stream = await ai.interactions.create({
+      model: FAST_MODEL,
+      input: inputPayload,
+      system_instruction: systemInstruction,
+      generation_config: {
+        thinking_level: thinkingLevel,
+      },
+      stream: true,
+      store: false,
+    });
+
+    let interactionId = "";
+    let emittedChars = 0;
+
+    for await (const event of stream) {
+      if (clientDisconnected || res.writableEnded) break;
+      if (
+        (event.event_type === "interaction.created" ||
+          event.event_type === "interaction.completed") &&
+        event.interaction?.id
+      ) {
+        interactionId = event.interaction.id;
+        sendEvent({ type: "meta", interactionId, detectedSubject });
+      } else if (
+        event.event_type === "step.delta" &&
+        event.delta?.type === "text" &&
+        event.delta.text
+      ) {
+        emittedChars += event.delta.text.length;
+        sendEvent({ type: "delta", text: event.delta.text });
       }
-      blocks.push({
-        type: "text",
-        text: prompt || "Examine this image and solve or explain it clearly step by step.",
-      });
-      return blocks;
-    };
+    }
 
-    const buildTranscriptPrompt = () => {
-      if (history.length === 0) {
-        return hasImage ? buildCurrentContent() : prompt;
-      }
-      const transcript = history
-        .map((turn) => `${turn.role === "user" ? "Student" : "Tutor"}: ${turn.text}`)
-        .join("\n\n");
-      const combinedText = `Context:\n${transcript}\n\nQuestion:\n${
-        prompt || "Examine the attached image in the context of our conversation."
-      }`;
-
-      if (hasImage && body.image) {
-        return [
-          {
-            type: "image" as const,
-            mime_type: body.image.mimeType,
-            data: body.image.data,
-          },
-          {
-            type: "text" as const,
-            text: combinedText,
-          },
-        ];
-      }
-      return combinedText;
-    };
-
-    const runInteractionStream = async () => {
-      const inputPayload = buildTranscriptPrompt();
-
-      const stream = await ai.interactions.create({
+    if (emittedChars === 0 && !clientDisconnected && !res.writableEnded) {
+      const fallback = await ai.interactions.create({
         model: FAST_MODEL,
         input: inputPayload,
         system_instruction: systemInstruction,
         generation_config: {
           thinking_level: thinkingLevel,
         },
-        stream: true,
         store: false,
       });
-
-      let interactionId = "";
-      let emittedChars = 0;
-
-      for await (const event of stream) {
-        if (clientDisconnected || res.writableEnded) break;
-        if (
-          (event.event_type === "interaction.created" ||
-            event.event_type === "interaction.completed") &&
-          event.interaction?.id
-        ) {
-          interactionId = event.interaction.id;
-          sendEvent({ type: "meta", interactionId, detectedSubject });
-        } else if (
-          event.event_type === "step.delta" &&
-          event.delta?.type === "text" &&
-          event.delta.text
-        ) {
-          emittedChars += event.delta.text.length;
-          sendEvent({ type: "delta", text: event.delta.text });
-        }
+      if (fallback.id) {
+        interactionId = fallback.id;
+        sendEvent({ type: "meta", interactionId, detectedSubject });
       }
-
-      if (emittedChars === 0 && !clientDisconnected && !res.writableEnded) {
-        const fallback = await ai.interactions.create({
-          model: FAST_MODEL,
-          input: inputPayload,
-          system_instruction: systemInstruction,
-          generation_config: {
-            thinking_level: thinkingLevel,
-          },
-          store: false,
-        });
-        if (fallback.id) {
-          interactionId = fallback.id;
-          sendEvent({ type: "meta", interactionId, detectedSubject });
-        }
-        const fallbackText = fallback.output_text?.trim();
-        if (fallbackText) {
-          sendEvent({ type: "delta", text: fallbackText });
-        }
+      const fallbackText = fallback.output_text?.trim();
+      if (fallbackText) {
+        sendEvent({ type: "delta", text: fallbackText });
       }
+    }
 
-      return interactionId;
-    };
+    return interactionId;
+  };
 
-    try {
-      const interactionId = await runInteractionStream();
-      sendEvent({ type: "done", interactionId, detectedSubject });
-    } catch (err) {
-      if (!clientDisconnected && !res.writableEnded) {
-        const formatted = formatErrorMessage(err);
-        if (formatted.status === 500) {
-          try {
-            const fallback = await ai.interactions.create({
-              model: FAST_MODEL,
-              input: buildTranscriptPrompt(),
-              system_instruction: systemInstruction,
-              generation_config: {
-                thinking_level: thinkingLevel,
-              },
-              store: false,
-            });
-            if (fallback.output_text?.trim()) {
-              if (fallback.id) {
-                sendEvent({ type: "meta", interactionId: fallback.id, detectedSubject });
-              }
-              sendEvent({ type: "delta", text: fallback.output_text.trim() });
-              sendEvent({ type: "done", interactionId: fallback.id || "", detectedSubject });
-              return;
+  try {
+    const interactionId = await runInteractionStream();
+    sendEvent({ type: "done", interactionId, detectedSubject });
+  } catch (err) {
+    if (!clientDisconnected && !res.writableEnded) {
+      const formatted = formatErrorMessage(err);
+      if (formatted.status === 500) {
+        try {
+          const fallback = await ai.interactions.create({
+            model: FAST_MODEL,
+            input: buildTranscriptPrompt(),
+            system_instruction: systemInstruction,
+            generation_config: {
+              thinking_level: thinkingLevel,
+            },
+            store: false,
+          });
+          if (fallback.output_text?.trim()) {
+            if (fallback.id) {
+              sendEvent({ type: "meta", interactionId: fallback.id, detectedSubject });
             }
-          } catch {
-            // Fall through to sending formatted error
+            sendEvent({ type: "delta", text: fallback.output_text.trim() });
+            sendEvent({ type: "done", interactionId: fallback.id || "", detectedSubject });
+            return;
           }
+        } catch {
+          // Fall through to sending formatted error
         }
-        sendEvent({ type: "error", message: formatted.message, status: formatted.status });
       }
-    } finally {
-      clearTimeout(timeoutId);
-      if (!res.writableEnded) {
-        res.end();
-      }
+      sendEvent({ type: "error", message: formatted.message, status: formatted.status });
     }
-  });
-
-  app.post("/api/quiz/generate", async (req, res) => {
-    const ai = getAiClient();
-    const { subject, topic, count = 5, level = "intermediate", language = "auto" } = req.body || {};
-    const safeSubject = String(subject || "General Knowledge").trim();
-    const safeTopic = String(topic || "Core Concepts").trim();
-    const qCount = Math.min(Math.max(Number(count) || 5, 3), 10);
-
-    if (!ai) {
-      res.status(503).json({
-        error: "Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets.",
-      });
-      return;
+  } finally {
+    clearTimeout(timeoutId);
+    if (!res.writableEnded) {
+      res.end();
     }
+  }
+});
 
-    try {
-      const prompt = `Generate a ${qCount}-question multiple-choice quiz for the subject "${safeSubject}", topic: "${safeTopic}".
+app.post("/api/quiz/generate", async (req, res) => {
+  const ai = getAiClient();
+  const { subject, topic, count = 5, level = "intermediate", language = "auto" } = req.body || {};
+  const safeSubject = String(subject || "General Knowledge").trim();
+  const safeTopic = String(topic || "Core Concepts").trim();
+  const qCount = Math.min(Math.max(Number(count) || 5, 3), 10);
+
+  if (!ai) {
+    res.status(503).json({
+      error: "Gemini API key is not configured. Please add GEMINI_API_KEY in Vercel Project Settings -> Environment Variables.",
+    });
+    return;
+  }
+
+  try {
+    const prompt = `Generate a ${qCount}-question multiple-choice quiz for the subject "${safeSubject}", topic: "${safeTopic}".
 Educational level: ${level}. Language: ${language}.
 Each question must have exactly 4 choices (options A, B, C, D as strings in the options array), a 0-indexed correctIndex (0 for A, 1 for B, 2 for C, 3 for D), and a clear, textbook-aligned explanation explaining why the correct choice is right.
 Ensure question formatting is clear, and math/science formulas use KaTeX ($...$).`;
 
-      const response = await ai.interactions.create({
-        model: FAST_MODEL,
-        input: prompt,
-        system_instruction: `You are an expert exam setter and educator for ${safeSubject}. Create high-quality, board-exam accurate MCQs with unambiguous correct answers and clear explanations. For formulas, use KaTeX notation like $x^2$.`,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: {
-            type: "object",
-            properties: {
-              title: { type: "string" },
-              subject: { type: "string" },
-              topic: { type: "string" },
-              questions: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    id: { type: "string" },
-                    question: { type: "string" },
-                    options: {
-                      type: "array",
-                      items: { type: "string" },
-                    },
-                    correctIndex: { type: "integer" },
-                    explanation: { type: "string" },
+    const response = await ai.interactions.create({
+      model: FAST_MODEL,
+      input: prompt,
+      system_instruction: `You are an expert exam setter and educator for ${safeSubject}. Create high-quality, board-exam accurate MCQs with unambiguous correct answers and clear explanations. For formulas, use KaTeX notation like $x^2$.`,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            subject: { type: "string" },
+            topic: { type: "string" },
+            questions: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  question: { type: "string" },
+                  options: {
+                    type: "array",
+                    items: { type: "string" },
                   },
-                  required: ["id", "question", "options", "correctIndex", "explanation"],
+                  correctIndex: { type: "integer" },
+                  explanation: { type: "string" },
                 },
+                required: ["id", "question", "options", "correctIndex", "explanation"],
               },
             },
-            required: ["title", "subject", "topic", "questions"],
           },
+          required: ["title", "subject", "topic", "questions"],
         },
-        generation_config: {
-          thinking_level: "low",
-        },
-        store: false,
-      });
+      },
+      generation_config: {
+        thinking_level: "low",
+      },
+      store: false,
+    });
 
-      const rawJson = response.output_text?.trim() || "{}";
-      const parsed = JSON.parse(rawJson);
-      res.json(parsed);
-    } catch (err) {
-      const formatted = formatErrorMessage(err);
-      res.status(formatted.status).json({ error: formatted.message });
-    }
-  });
+    const rawJson = response.output_text?.trim() || "{}";
+    const parsed = JSON.parse(rawJson);
+    res.json(parsed);
+  } catch (err) {
+    const formatted = formatErrorMessage(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
 
-  if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
+if (process.env.NODE_ENV !== "production") {
+  import("vite").then(async ({ createServer: createViteServer }) => {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, "dist");
-    if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
-      app.get("*", (_req, res) => {
-        res.sendFile(path.join(distPath, "index.html"));
-      });
-    }
+  }).catch(() => {});
+} else {
+  const distPath = path.resolve(__dirname, "dist");
+  if (fs.existsSync(distPath)) {
+    app.use(express.static(distPath));
+    app.get("*", (_req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
+    });
   }
+}
 
+if (process.argv[1] === fileURLToPath(import.meta.url) || process.env.RUN_STANDALONE === "true" || process.env.NODE_ENV !== "production") {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`AI Personal Study Tutor server listening on port ${PORT}`);
   });
 }
 
-startServer();
+export default app;
